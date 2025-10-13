@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>BetTrackr — Statisztika főoldal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background:#0f0f0f; color:#fff; font-family:Inter, sans-serif; }
+    .btn{background:#35383b;color:#fff;padding:.5rem 1rem;border-radius:.5rem;border:none}
+    .btn:hover{background:#505357}
+    .btn-ghost{background:transparent;border:1px solid #2a2a2a;color:#ddd;padding:.5rem .8rem;border-radius:.5rem}
+    .list-item{background:#121212;border-radius:.6rem;padding:.75rem;border:1px solid #262626}
+    input,select,textarea{background:#0b0b0b;border:1px solid #2a2a2a;padding:.5rem;border-radius:.5rem;color:#fff;width:100%}
+    .active-tab{background:#2563eb!important}
+    .win { border-left:4px solid #22c55e }
+    .lose { border-left:4px solid #ef4444 }
+  </style>
+</head>
+<body class="pb-28">
+  <!-- HEADER -->
+  <header class="p-4 text-center border-b border-gray-800 relative">
+    <button id="menuBtn" class="absolute left-4 top-4 text-2xl">☰</button>
+    <h1 class="text-xl font-bold">BetTrackr</h1>
+    <button id="accountBtn" class="absolute right-4 top-4 text-sm btn-ghost">👤 Fiók</button>
+  </header>
+
+  <!-- NAVIGATION -->
+  <div class="flex justify-center gap-2 mt-4">
+    <button id="navNotes" class="px-4 py-1 rounded-full bg-gray-800 text-sm">Napló</button>
+    <button id="navStadt" class="px-4 py-1 rounded-full active-tab text-sm font-semibold">Statisztikák</button>
+    <button id="navNewBet" class="px-4 py-1 rounded-full bg-gray-800 text-sm">Új Bet</button>
+  </div>
+
+  <!-- MAIN CONTENT -->
+  <main id="notes" class="hidden p-4"></main>
+  <main id="stadt" class="p-4"></main>
+  <main id="newBet" class="hidden p-4"></main>
+
+  <!-- AUTH MODAL -->
+  <div id="authModal" class="fixed inset-0 bg-black bg-opacity-60 hidden flex items-center justify-center z-50">
+    <div class="bg-[#1c1c1e] p-4 rounded-lg w-80 text-white">
+      <h2 class="text-center font-semibold mb-2">Bejelentkezés / Regisztráció</h2>
+      <input id="authEmail" type="email" placeholder="Email" class="w-full p-2 mb-2 rounded bg-[#0b0b0b]" />
+      <input id="authPass" type="password" placeholder="Jelszó" class="w-full p-2 mb-2 rounded bg-[#0b0b0b]" />
+      <div class="flex gap-2 mb-2">
+        <button id="btnLogin" class="btn w-1/2">Belépés</button>
+        <button id="btnRegister" class="btn w-1/2">Regisztráció</button>
+      </div>
+      <button id="btnLogout" class="btn-ghost w-full mb-2 hidden">Kijelentkezés</button>
+      <button id="btnClose" class="btn-ghost w-full">Mégse</button>
+    </div>
+  </div>
+
+  <!-- FIREBASE + SCRIPT -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import {
+      getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+      onAuthStateChanged, signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+    import {
+      getFirestore, collection, addDoc, query, where, getDocs,
+      deleteDoc, doc, updateDoc, onSnapshot
+    } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    // --- FIREBASE CONFIG ---
+    const firebaseConfig = {
+      apiKey: "AIzaSyAdIeeTEe7U-xXs8qtCw7mZF0TcBVvHUm4",
+      authDomain: "bettrackr-6836c.firebaseapp.com",
+      projectId: "bettrackr-6836c",
+      storageBucket: "bettrackr-6836c.firebasestorage.app",
+      messagingSenderId: "522108384385",
+      appId: "1:522108384385:web:54c19b20e0492c07098980"
+    };
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const betsCol = collection(db, "bets");
+
+    let bets = [];
+    let unsubscribeSnapshot = null;
+    const STORAGE_BETS = "local_bets_v1";
+
+    const formatNum = (num) => {
+      if (isNaN(num)) return "0";
+      return Number(num).toLocaleString("hu-HU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
+
+    const saveLocal = () => localStorage.setItem(STORAGE_BETS, JSON.stringify(bets));
+    const loadLocal = () => bets = JSON.parse(localStorage.getItem(STORAGE_BETS) || "[]");
+
+    // --- AUTH ---
+    const modal = document.getElementById("authModal");
+    document.getElementById("accountBtn").onclick = () => modal.classList.remove("hidden");
+    document.getElementById("btnClose").onclick = () => modal.classList.add("hidden");
+    document.getElementById("btnLogin").onclick = () => {
+      signInWithEmailAndPassword(auth, authEmail.value, authPass.value)
+        .then(() => modal.classList.add("hidden"))
+        .catch(e => alert("Bejelentkezési hiba: " + e.message));
+    };
+    document.getElementById("btnRegister").onclick = () => {
+      createUserWithEmailAndPassword(auth, authEmail.value, authPass.value)
+        .then(() => modal.classList.add("hidden"))
+        .catch(e => alert("Regisztrációs hiba: " + e.message));
+    };
+    document.getElementById("btnLogout").onclick = () => signOut(auth);
+
+    onAuthStateChanged(auth, user => {
+      const btnLogout = document.getElementById("btnLogout");
+      if (user) {
+        btnLogout.classList.remove("hidden");
+        document.getElementById("accountBtn").textContent = "✅ " + (user.email || user.uid);
+        startRealtime(user.uid);
+      } else {
+        btnLogout.classList.add("hidden");
+        document.getElementById("accountBtn").textContent = "👤 Fiók";
+        if (unsubscribeSnapshot) unsubscribeSnapshot();
+        loadLocal(); renderUI();
+      }
+    });
+
+    function startRealtime(uid) {
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+      const q = query(betsCol, where("userId", "==", uid));
+      unsubscribeSnapshot = onSnapshot(q, s => {
+        bets = s.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderUI();
+      });
+    }
+
+    // --- CRUD ---
+    async function saveBet(bet) {
+      const user = auth.currentUser;
+      if (user) await addDoc(betsCol, { ...bet, userId: user.uid, createdAt: new Date() });
+      else { bet.id = Date.now().toString(); bets.push(bet); saveLocal(); renderUI(); }
+    }
+    async function updateBet(id, updates) {
+      const user = auth.currentUser;
+      if (user) await updateDoc(doc(db, "bets", id), updates);
+      const i = bets.findIndex(b => b.id === id);
+      if (i > -1) bets[i] = { ...bets[i], ...updates };
+      saveLocal(); renderUI();
+    }
+    async function deleteBetFn(id) {
+      const user = auth.currentUser;
+      if (user) await deleteDoc(doc(db, "bets", id));
+      bets = bets.filter(b => b.id !== id);
+      saveLocal(); renderUI();
+    }
+
+    window.deleteBet = (id) => confirm("Biztosan törlöd?") && deleteBetFn(id);
+    window.setResult = (id, r) => updateBet(id, { result: r });
+
+    // --- UI ---
+    const tabs = { navNotes: "notes", navStadt: "stadt", navNewBet: "newBet" };
+    Object.keys(tabs).forEach(id => document.getElementById(id).onclick = () => switchTab(id));
+
+    function switchTab(active) {
+      Object.values(tabs).forEach(t => document.getElementById(t).classList.add("hidden"));
+      Object.keys(tabs).forEach(id => document.getElementById(id).classList.remove("active-tab"));
+      document.getElementById(tabs[active]).classList.remove("hidden");
+      document.getElementById(active).classList.add("active-tab");
+      if (active === "navNewBet") renderNewBetForm();
+      if (active === "navStadt") renderStats();
+      if (active === "navNotes") renderNotes();
+    }
+
+    function renderUI() {
+      renderNotes();
+      renderStats();
+    }
+
+    function renderNotes() {
+      const ul = document.getElementById("notes");
+      bets.sort((a,b) => new Date(b.createdAt?.seconds ? b.createdAt.seconds*1000 : b.createdAt).getTime() - new Date(a.createdAt?.seconds ? a.createdAt.seconds*1000 : a.createdAt).getTime());
+      ul.innerHTML = `
+        <h2 class="text-lg mb-3 font-semibold">Tipp Napló</h2>
+        <ul class="space-y-3">
+          ${bets.map(b => `
+            <li class="list-item ${b.result === 'win' ? 'win' : b.result === 'lose' ? 'lose' : ''}">
+              <div class="flex justify-between">
+                <div>
+                  <div class="text-gray-400 text-sm">${b.date || '-'} | ${b.sport || '-'}</div>
+                  <div>${b.note || '-'}</div>
+                  <div class="text-sm text-gray-400">Odds: ${b.odds} | Stake: ${b.stake} | Eredmény: ${b.result}</div>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <button class="btn text-xs" onclick="setResult('${b.id}','win')">✅ Win</button>
+                  <button class="btn text-xs" onclick="setResult('${b.id}','lose')">❌ Lose</button>
+                  <button class="btn text-xs bg-red-700" onclick="deleteBet('${b.id}')">🗑</button>
+                </div>
+              </div>
+            </li>`).join('') || `<div class="text-gray-500">Nincs tipp</div>`}
+        </ul>`;
+    }
+
+    function renderStats() {
+      const st = document.getElementById("stadt");
+      const total = bets.length;
+      const wins = bets.filter(b => b.result === "win");
+      const loses = bets.filter(b => b.result === "lose");
+      const winCount = wins.length, loseCount = loses.length;
+      const rate = total ? ((winCount / total) * 100).toFixed(1) : 0;
+
+      const profit = bets.reduce((sum, b) => {
+        if (!b.odds || !b.stake) return sum;
+        if (b.result === "win") return sum + (b.odds * b.stake - b.stake);
+        if (b.result === "lose") return sum - b.stake;
+        return sum;
+      }, 0);
+
+      st.innerHTML = `
+        <h2 class="text-lg mb-4 font-semibold">Statisztikák</h2>
+        <div class="flex gap-4 justify-around mb-4">
+          <div class="flex-1 rounded-lg bg-gray-700 text-center py-4">
+            <div class="text-sm text-gray-300 mb-2">Összes tipp</div>
+            <div class="text-xl font-bold">${formatNum(total)}</div>
+          </div>
+          <div class="flex-1 rounded-lg bg-gray-700 text-center py-4">
+            <div class="text-sm text-gray-300 mb-2">Nyerési arány</div>
+            <div class="text-xl font-bold">${rate}%</div>
+          </div>
+          <div class="flex-1 rounded-lg bg-gray-700 text-center py-4">
+            <div class="text-sm text-gray-300 mb-2">Profit</div>
+            <div class="text-xl font-bold ${profit >= 0 ? 'text-green-400' : 'text-red-400'}">${formatNum(profit)} egység</div>
+          </div>
+        </div>
+        <div class="text-center text-gray-300 mt-3">
+          <p class="text-sm">Összesen ${total} meccsből <span class="text-green-400">${winCount} win</span> és <span class="text-red-400">${loseCount} lose</span>.</p>
+        </div>`;
+    }
+
+    function renderNewBetForm() {
+      const nb = document.getElementById("newBet");
+      nb.innerHTML = `
+        <h2 class="text-lg mb-3 font-semibold">Új Tipp</h2>
+        <div class="space-y-3">
+          <input type="date" id="betDate" value="${new Date().toISOString().split('T')[0]}" />
+          <select id="betSport">
+            <option>Foci</option><option>Kosárlabda</option><option>Tenisz</option><option>Jégkorong</option><option>Egyéb</option>
+          </select>
+          <input type="number" id="betOdds" step="0.01" placeholder="Odds pl. 2.10">
+          <input type="number" id="betStake" step="0.1" placeholder="Tét pl. 10">
+          <textarea id="betNote" rows="2" placeholder="Megjegyzés"></textarea>
+          <button id="confirmBet" class="btn bg-blue-600 w-full">Mentés</button>
+        </div>`;
+      document.getElementById("confirmBet").onclick = async () => {
+        const bet = {
+          date: document.getElementById("betDate").value,
+          sport: document.getElementById("betSport").value,
+          odds: parseFloat(document.getElementById("betOdds").value),
+          stake: parseFloat(document.getElementById("betStake").value),
+          note: document.getElementById("betNote").value,
+          result: "pending",
+          createdAt: new Date()
+        };
+        if (!bet.date || !bet.sport || !bet.odds || !bet.stake) return alert("Minden mező kötelező!");
+        await saveBet(bet);
+        switchTab("navStadt");
+      };
+    }
+
+    // INITIAL LOAD
+    loadLocal();
+    renderUI();
+    renderStats();
+  </script>
+</body>
+</html>
